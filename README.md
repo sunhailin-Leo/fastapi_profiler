@@ -333,6 +333,42 @@ This project uses the following tools to ensure code quality:
 
 GitHub Actions runs the full matrix across Python **3.8 – 3.14** on Ubuntu, macOS, and Windows.
 
+## Compare two performance runs locally
+
+Run the same workload twice against a local or isolated instance (same inputs,
+concurrency, warmup, interpreter, and profiler settings). Start with fresh
+dashboard statistics for each run, and save the existing CPU dashboard's
+`GET /__profiler__/stats` response right after each run. Keep the CPU dashboard
+off public interfaces.
+
+```bash
+fastapi-profiler compare baseline-stats.json candidate-stats.json > comparison.md
+```
+
+For more detail, use `profiler_output_type="json"` to collect comparable
+Pyinstrument sessions. Use the same route and workload phase, and save or copy
+each export before running the next workload. You can also supply the JSON
+returned by the tracemalloc snapshot endpoint in versions with the memory
+dashboard (not the binary snapshot file):
+
+```bash
+fastapi-profiler compare baseline-stats.json candidate-stats.json \
+  --base-profile baseline-profile.json --candidate-profile candidate-profile.json \
+  --base-memory baseline-memory.json --candidate-memory candidate-memory.json \
+  > comparison.md
+```
+
+Use `--base-source-root` and `--candidate-source-root` if the two checkouts use
+different absolute paths. The report shows the largest p95 increases first and
+lists routes missing from either capture separately. The hottest frame changes
+are estimates from the exported visible stack, not measured CPU consumption or
+a claim about the cause of a regression. Tracemalloc measures Python allocations
+rather than process RSS. Capture multiple comparable runs before drawing
+conclusions. A slowdown does **not** change the exit code; invalid inputs do.
+The command performs no network calls and does not read binary profile artifacts.
+Review route and source path labels before sharing a report.
+
+
 ## 💡 Author
 
 * [@sunhailin-Leo](https://github.com/sunhailin-Leo)

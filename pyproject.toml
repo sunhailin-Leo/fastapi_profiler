@@ -30,6 +30,9 @@ dependencies = [
     "pyinstrument>=4.4.0",
 ]
 
+[project.scripts]
+fastapi-profiler = "fastapi_profiler.compare:main"
+
 [project.urls]
 Homepage = "https://github.com/sunhailin-Leo/fastapi_profiler"
 Repository = "https://github.com/sunhailin-Leo/fastapi_profiler"
