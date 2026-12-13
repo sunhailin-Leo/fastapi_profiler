@@ -8,8 +8,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.13t", "3.14"]
     runs-on: ${{ matrix.os }}
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
     - uses: actions/checkout@v4
 
@@ -21,8 +23,19 @@ jobs:
     - name: Set up Python ${{ matrix.python-version }}
       run: uv python install ${{ matrix.python-version }}
 
+    - name: Install Memray build dependencies on Linux / 3.13t
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13t'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libdebuginfod-dev libunwind-dev liblz4-dev
+
     - name: Install dependencies
-      run: uv sync --group dev
+      run: uv sync --locked --group dev
+    - name: Report Python version
+      run: uv run python -VV
+    - name: Require the native Memray tests on Linux / 3.12
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+      run: uv run python -c "from fastapi_profiler import MEMRAY_AVAILABLE; assert MEMRAY_AVAILABLE, 'Memray is required in this lane'"
 
     - name: Lint, type check and test
       run: make check
@@ -31,3 +44,25 @@ jobs:
       uses: codecov/codecov-action@v4
       with:
         fail_ci_if_error: false
+
+  latest-stack:
+    name: Wheel smoke test / latest FastAPI
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: astral-sh/setup-uv@v5
+    - name: Test built wheel outside the checkout
+      shell: bash
+      run: |
+        set -euo pipefail
+        work="$(mktemp -d)"
+        trap 'rm -rf "$work"' EXIT
+        uv python install 3.12
+        uv build --python 3.12 --wheel --out-dir "$work/dist"
+        uv venv --python 3.12 "$work/venv"
+        wheel="$(find "$work/dist" -name '*.whl' -print -quit)"
+        uv pip install --python "$work/venv/bin/python" "${wheel}[memray]" httpx pytest
+        cp test/test_memory_deployment.py test/test_memory_lifespan.py "$work/"
+        cd "$work"
+        venv/bin/python -c 'import fastapi, starlette, fastapi_profiler; from pathlib import Path; print("FastAPI", fastapi.__version__, "Starlette", starlette.__version__, "profiler", Path(fastapi_profiler.__file__)); assert fastapi_profiler.MEMRAY_AVAILABLE'
+        venv/bin/python -m pytest -q test_memory_deployment.py test_memory_lifespan.py
