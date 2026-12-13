@@ -135,6 +135,67 @@ def test_compare_all_exports(tmp_path, capsys):
     assert "| Current | 1,024 | 1,536 | +512 |" in report
 
 
+def test_low_sample_warning_uses_either_count(tmp_path, capsys):
+    left = _save(tmp_path, "left", {"routes": [
+        _route("/a", 10, 100), _route("/b", 10, 101), _route("/c", 10, 101),
+    ]})
+    right = _save(tmp_path, "right", {"routes": [
+        _route("/a", 10, 101), _route("/b", 10, 99), _route("/c", 10, 101),
+    ]})
+    assert main(["compare", left, right]) == 0
+    report = capsys.readouterr().out
+    assert "1,000 observations per route in each worker" in report
+    assert "since startup or reset" in report
+    table, warning = report.split("**Low sample count:**")
+    assert "| GET /c |" in table
+    assert "- GET /a: 100 → 101" in warning
+    assert "- GET /b: 101 → 99" in warning
+    assert "GET /c" not in warning
+
+
+def test_route_filter_is_exact(tmp_path, capsys):
+    get = _route("/predict", 12)
+    post = dict(get, method="POST")
+    nearby = dict(post, path="/predict/batch")
+    left = _save(tmp_path, "left", {"routes": [
+        get, post, nearby, _route("/left-only", 5),
+    ]})
+    right = _save(tmp_path, "right", {"routes": [get, post, nearby]})
+    assert main(["compare", left, right, "--route", "POST /predict"]) == 0
+    report = capsys.readouterr().out
+    assert "| POST /predict |" in report
+    assert "GET /predict" not in report
+    assert "/predict/batch" not in report
+    assert "/left-only" not in report
+
+
+@pytest.mark.parametrize("side", ["Baseline", "Candidate"])
+def test_route_filter_preserves_one_sided_route(tmp_path, capsys, side):
+    present = _save(tmp_path, "present", {"routes": [_route("/old", 5)]})
+    absent = _save(tmp_path, "absent", {"routes": [_route("/other", 5)]})
+    files = [present, absent] if side == "Baseline" else [absent, present]
+    assert main(["compare", *files, "--route", "GET /old"]) == 0
+    report = capsys.readouterr().out
+    assert f"**{side} only:** GET /old" in report
+    assert "/other" not in report
+
+
+@pytest.mark.parametrize("route", ["get /predict", "GET /Predict", "GET /pre"])
+def test_route_filter_reports_not_found(tmp_path, capsys, route):
+    path = _save(tmp_path, "stats", {"routes": [_route("/predict", 10)]})
+    assert main(["compare", path, path, "--route", route]) == 2
+    captured = capsys.readouterr()
+    assert "not found in either export" in captured.err
+    assert not captured.out
+
+
+def test_route_filter_requires_method_and_path(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["compare", "base.json", "cand.json", "--route", "/predict"])
+    assert exc.value.code == 2
+    assert 'expected a route like "POST /predict"' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "bad",
     [

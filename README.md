@@ -335,15 +335,33 @@ GitHub Actions runs the full matrix across Python **3.8 – 3.14** on Ubuntu, ma
 
 ## Compare two performance runs locally
 
-Run the same workload twice against a local or isolated instance (same inputs,
-concurrency, warmup, interpreter, and profiler settings). Start with fresh
-dashboard statistics for each run, and save the existing CPU dashboard's
-`GET /__profiler__/stats` response right after each run. Keep the CPU dashboard
-off public interfaces.
+Use a local or isolated instance with **one worker**. Keep the CPU dashboard
+off public interfaces. For each revision:
+
+1. Start the app with the same interpreter and profiler settings.
+2. Warm up with the same workload. Stop sending traffic and wait for all
+   in-flight requests to finish, then call `POST /__profiler__/reset`.
+3. Run the same request mix, input data, concurrency, and planned request
+   count. When the load finishes and the worker is idle again, save the
+   `GET /__profiler__/stats` response as `baseline-stats.json` or
+   `candidate-stats.json`.
 
 ```bash
 fastapi-profiler compare baseline-stats.json candidate-stats.json > comparison.md
+fastapi-profiler compare baseline-stats.json candidate-stats.json --route 'POST /predict'
 ```
+
+`--route` matches the exact exported method and path, including case. If a
+route is present in only one export, the report says which; if neither export
+contains it, the command exits with an input error. This filter applies to
+request timing only, not to the optional profile or memory files.
+
+Mean latency and error rate include all recorded requests since startup or
+reset. p95/p99 use only the last 1,000 observations per route per worker.
+For longer runs, keep the final workload phase comparable: a change in the
+last 1,000 requests can move p99 without moving the overall mean. A comparison
+with 100 or fewer requests on either side is flagged because p99 for that side
+is just the maximum. Larger counts don't guarantee a stable percentile.
 
 For more detail, use `profiler_output_type="json"` to collect comparable
 Pyinstrument sessions. Use the same route and workload phase, and save or copy

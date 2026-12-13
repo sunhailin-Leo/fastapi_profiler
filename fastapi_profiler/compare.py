@@ -103,14 +103,29 @@ def _error_rate(route: Route) -> str:
     return f"{route.errors / route.count:.1%}" if route.count else "—"
 
 
-def _routes_report(before: Path, after: Path) -> List[str]:
+def _route_key(value: str) -> Tuple[str, str]:
+    parts = value.split(None, 1)
+    if len(parts) != 2 or not parts[1].startswith("/"):
+        raise argparse.ArgumentTypeError('expected a route like "POST /predict"')
+    return parts[0], parts[1]
+
+
+def _routes_report(
+    before: Path, after: Path, route: Tuple[str, str] | None
+) -> List[str]:
     raw_before, raw_after = _load(before), _load(after)
     base, candidate = _routes(raw_before, before), _routes(raw_after, after)
+    if route is not None:
+        if route not in base and route not in candidate:
+            raise InputError(f"--route {(' '.join(route))!r} not found in either export")
+        base = {route: base[route]} if route in base else {}
+        candidate = {route: candidate[route]} if route in candidate else {}
     report = [
         "## Request timing",
         "",
-        "Latency is in milliseconds. p95/p99 reflect up to the last 1,000 "
-        "observations per route; error rate counts HTTP 4xx/5xx.",
+        "Latency is in milliseconds. Mean and error rate cover all recorded "
+        "requests since startup or reset; p95/p99 cover only the most recent "
+        "1,000 observations per route in each worker. Errors are HTTP 4xx/5xx.",
         "Match keys are the exact exported method and path.",
         "",
     ]
@@ -139,6 +154,22 @@ def _routes_report(before: Path, after: Path) -> List[str]:
             )
     else:
         report.append("No matched routes with requests in both exports.")
+    small = sorted(
+        key for key in matched if min(base[key].count, candidate[key].count) <= 100
+    )
+    if small:
+        report += [
+            "",
+            "**Low sample count:** At least one run recorded 100 or fewer "
+            "requests for the routes below. At that count p99 is the maximum, "
+            "and small p95/p99 changes may be noise. Collect more samples "
+            "before drawing conclusions.",
+            "",
+        ]
+        report += [
+            f"- {_cell(' '.join(key))}: {base[key].count} → {candidate[key].count}"
+            for key in small
+        ]
     for name, one, other in (
         ("Baseline only", base, candidate),
         ("Candidate only", candidate, base),
@@ -280,6 +311,12 @@ def main(argv: List[str] | None = None) -> int:
     )
     compare.add_argument("baseline", type=Path, help="baseline dashboard /stats JSON")
     compare.add_argument("candidate", type=Path, help="candidate dashboard /stats JSON")
+    compare.add_argument(
+        "--route",
+        type=_route_key,
+        metavar='"METHOD /path"',
+        help="show one exact, case-sensitive exported method and path",
+    )
     for side in ("base", "candidate"):
         compare.add_argument(
             f"--{side}-profile", type=Path, help="optional Pyinstrument JSON"
@@ -310,7 +347,7 @@ def main(argv: List[str] | None = None) -> int:
             "Compare equivalent input, concurrency, warmup, and profiling settings. "
             "This is an observational report, not a statistical regression gate.",
             "",
-            *_routes_report(args.baseline, args.candidate),
+            *_routes_report(args.baseline, args.candidate, args.route),
         ]
         if args.base_profile:
             roots = (args.base_source_root, args.candidate_source_root)
