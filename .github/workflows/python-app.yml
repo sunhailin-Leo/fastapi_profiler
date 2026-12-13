@@ -10,6 +10,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.13t", "3.14"]
     runs-on: ${{ matrix.os }}
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
     - uses: actions/checkout@v4
 
@@ -22,7 +24,12 @@ jobs:
       run: uv python install ${{ matrix.python-version }}
 
     - name: Install dependencies
-      run: uv sync --group dev
+      run: uv sync --locked --group dev
+    - name: Report Python version
+      run: uv run python -VV
+    - name: Require the native Memray tests on Linux / 3.12
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+      run: uv run python -c "from fastapi_profiler import MEMRAY_AVAILABLE; assert MEMRAY_AVAILABLE, 'Memray is required in this lane'"
 
     - name: Lint, type check and test
       run: make check
