@@ -99,7 +99,8 @@ The memory profiler is a **separate middleware** that runs alongside the CPU pro
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `server_app` | `FastAPI \| None` | `None` | Required to mount the control router and register a shutdown hook that finalises any running memray session. |
+| `server_app` | `FastAPI \| None` | `None` | The host application, required when mounting the HTTP dashboard. |
+| `dashboard_token` | `str \| None` | `None` | Opt in to the HTTP dashboard with a bearer token of at least 32 characters. Without it, the routes are not mounted. |
 | `memory_dashboard_path` | `str` | `"/__memory_profiler__"` | URL prefix where the memory profiler endpoints are mounted. |
 | `snapshot_dir` | `str` | `"./mem-snapshots"` | Directory used for both tracemalloc `.snap` files and memray `.bin` files. Created on demand. |
 | `tracemalloc_frames` | `int` | `25` | Default frame depth passed to `tracemalloc.start` when no explicit `frames` is supplied via HTTP. |
@@ -293,9 +294,13 @@ app.add_middleware(
 
 ### Memory profiling — tracemalloc + memray via HTTP
 
-Mount `MemoryProfilerMiddleware` to expose a control plane that lets you start/stop `tracemalloc` and `memray` at runtime and dump snapshots to disk:
+Set a randomly generated secret before starting your app. For local development, generate one with `python -c 'import secrets; print(secrets.token_urlsafe(32))'` and supply it as `FASTAPI_PROFILER_TOKEN` to the app and client. In deployments, inject the token through your secret manager.
+
+The dashboard is disabled by default. Supply the token to opt in to the HTTP control plane:
 
 ```python
+import os
+
 from fastapi import FastAPI
 from fastapi_profiler import MemoryProfilerMiddleware, PyInstrumentProfilerMiddleware
 
@@ -311,31 +316,39 @@ app.add_middleware(
 app.add_middleware(
     MemoryProfilerMiddleware,
     server_app=app,
+    dashboard_token=os.environ["FASTAPI_PROFILER_TOKEN"],
     snapshot_dir="./mem-snapshots",
     autostart_tracemalloc=False,
 )
 ```
 
-Drive it with `curl`:
+Normal ASGI shutdown finalises an active Memray session and stops tracemalloc
+started by this middleware, including when you supply a custom FastAPI
+`lifespan`. If you instantiate the middleware yourself and manage teardown
+explicitly, you can also `await profiler.aclose()` in your lifespan's
+`finally` block. Calling it more than once is safe. Force-killing the
+process is not a graceful shutdown and may leave a capture incomplete.
+
+Drive it with `curl` on a local/private connection:
 
 ```shell
 # tracemalloc — Python-level allocations, always available
-curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/start \
+curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/start \
      -H "Content-Type: application/json" -d '{"frames": 25}'
-curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot \
+curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot \
      -H "Content-Type: application/json" -d '{"top": 20}'
 # ...exercise traffic...
-curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot
-curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/compare \
+curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot
+curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/compare \
      -H "Content-Type: application/json" -d '{"top": 20}'
-curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/stop
+curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/stop
 
 # memray — native + Python allocations, dumps a .bin file
 # Install with:  pip install 'fastapi_profiler[memray]'   (Linux/macOS only)
-curl -XPOST localhost:8080/__memory_profiler__/memray/start \
+curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/memray/start \
      -H "Content-Type: application/json" -d '{"native": true}'
 # ...exercise traffic...
-curl -XPOST localhost:8080/__memory_profiler__/memray/stop
+curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/memray/stop
 # → render the resulting .bin with the memray CLI:
 memray flamegraph ./mem-snapshots/memray-<id>.bin
 memray tree       ./mem-snapshots/memray-<id>.bin
@@ -355,10 +368,10 @@ memray stats      ./mem-snapshots/memray-<id>.bin
 | `POST` | `/__memory_profiler__/tracemalloc/compare` | Body: `{"top": int?, "snapshot_a": str?, "snapshot_b": str?}` — defaults to last two snapshots |
 | `GET`  | `/__memory_profiler__/tracemalloc/snapshots` | List captured snapshot ids and file paths |
 | `GET`  | `/__memory_profiler__/memray/status` | memray availability + current session |
-| `POST` | `/__memory_profiler__/memray/start` | Body: `{"output_path": str?, "native": bool?, "follow_fork": bool?, "trace_python_allocators": bool?}` |
+| `POST` | `/__memory_profiler__/memray/start` | Body: `{"native": bool?, "follow_fork": bool?, "trace_python_allocators": bool?}` |
 | `POST` | `/__memory_profiler__/memray/stop` | Finalise the `.bin` capture file |
 
-> **Security note:** the memory profiler endpoints **do not authenticate requests** and can dump heap traces of your process. Protect the path with a reverse proxy ACL, network policy, or by setting `filter_paths=["/__memory_profiler__"]` on any other middleware that might expose it externally.
+> **Security note:** every dashboard request requires the bearer token. Keep the dashboard on a private network, use TLS for remote access, and restrict access to the generated captures. `filter_paths` only excludes requests from CPU profiling; it is not access control. HTTP clients cannot choose filesystem paths; the server generates file names under `snapshot_dir`.
 
 > **memray availability:** the `memray` extra is a soft dependency. When it is missing or you are on Windows, `/memray/start` returns `503` with a clear `availability` payload; `/memray/status` always works. Install with `pip install 'fastapi_profiler[memray]'`.
 

@@ -67,6 +67,7 @@ class TracemallocProfiler:
         # the common "compare last two" use case.
         self._snapshots: List[Tuple[str, str, tracemalloc.Snapshot]] = []
         self._frames: int = default_frames
+        self._owns_trace = False
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -90,6 +91,7 @@ class TracemallocProfiler:
             if self._frames < 1:
                 raise ValueError("frames must be >= 1")
             tracemalloc.start(self._frames)
+            self._owns_trace = True
             return self._status_locked(message="started")
 
     def stop(self) -> Dict[str, Any]:
@@ -98,6 +100,7 @@ class TracemallocProfiler:
             was_running = tracemalloc.is_tracing()
             if was_running:
                 tracemalloc.stop()
+            self._owns_trace = False
             self._snapshots.clear()
             return {
                 "running": False,
@@ -105,6 +108,14 @@ class TracemallocProfiler:
                 "frames": self._frames,
                 "snapshot_count": 0,
             }
+
+    def close(self) -> None:
+        """Tear down tracing started by this profiler, not by another library."""
+        with self._lock:
+            if self._owns_trace and tracemalloc.is_tracing():
+                tracemalloc.stop()
+            self._owns_trace = False
+            self._snapshots.clear()
 
     def status(self) -> Dict[str, Any]:
         """Return current status (running flag, traced memory, snapshot count)."""

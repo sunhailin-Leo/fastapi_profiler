@@ -43,6 +43,7 @@ import urllib.error
 import urllib.request
 
 BASE_URL = os.environ.get("FASTAPI_PROFILER_BASE", "http://127.0.0.1:8080")
+TOKEN = os.environ["FASTAPI_PROFILER_TOKEN"]
 DASHBOARD = os.environ.get("FASTAPI_PROFILER_MEM_PATH", "/__memory_profiler__")
 TRACEMALLOC_BASE = f"{BASE_URL}{DASHBOARD}/tracemalloc"
 ALLOC_URL = f"{BASE_URL}/alloc/leak"
@@ -51,6 +52,8 @@ ALLOC_URL = f"{BASE_URL}/alloc/leak"
 def _request(method: str, url: str, payload: dict | None = None) -> dict:
     data = None
     headers = {"Accept": "application/json"}
+    if url.startswith(f"{BASE_URL}{DASHBOARD}/"):
+        headers["Authorization"] = f"Bearer {TOKEN}"
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"

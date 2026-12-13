@@ -10,14 +10,15 @@ This middleware is intentionally separate from
 Pass-through behaviour
 ----------------------
 The middleware does **not** profile or record per-request data.  Its only
-runtime job is to short-circuit requests targeted at its own dashboard
-path so that they cannot recurse into other middlewares' profiling logic
-(e.g. they never appear in pyinstrument profiles).  All other requests
-are forwarded unchanged.
+runtime jobs are to mount the optional authenticated dashboard and to
+finalise active profiling sessions at ASGI shutdown. Requests to the host
+application are forwarded unchanged.
 
 Usage
 -----
 .. code-block:: python
+
+    import os
 
     from fastapi import FastAPI
     from fastapi_profiler import MemoryProfilerMiddleware
@@ -26,25 +27,66 @@ Usage
     app.add_middleware(
         MemoryProfilerMiddleware,
         server_app=app,
+        dashboard_token=os.environ["FASTAPI_PROFILER_TOKEN"],
         snapshot_dir="./mem-snapshots",
         autostart_tracemalloc=False,
     )
 
     # Then drive it via HTTP:
-    #   curl -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/start
-    #   curl -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/snapshot
+    #   curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -X POST
+    #       http://localhost:8080/__memory_profiler__/tracemalloc/start
 """
 
 from __future__ import annotations
 
-import warnings
-from typing import Any, Callable, Optional
+import logging
+import re
+from secrets import compare_digest
+from typing import Awaitable, Callable
 
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from fastapi_profiler.memory.memray_profiler import MemrayProfiler
 from fastapi_profiler.memory.tracemalloc_profiler import TracemallocProfiler
 from fastapi_profiler.memory_dashboard import create_memory_router
+
+_LOGGER = logging.getLogger(__name__)
+_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9._~+/-]{32,}=*")
+
+
+class _AuthorizedDashboard:
+    """Protect the whole dashboard, including status and capture metadata."""
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self._app = app
+        self._token = token.encode("ascii")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        scheme, _, credentials = Headers(scope=scope).get(
+            "Authorization", ""
+        ).partition(" ")
+        if scheme.lower() != "bearer" or not compare_digest(
+            credentials.encode("latin-1"), self._token
+        ):
+            response = JSONResponse(
+                {"error": "Bearer authentication required"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+            )
+            await response(scope, receive, send)
+            return
+
+        async def send_no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        await self._app(scope, receive, send_no_store)
 
 
 class MemoryProfilerMiddleware:
@@ -55,9 +97,11 @@ class MemoryProfilerMiddleware:
     app:
         The ASGI application to wrap.
     server_app:
-        The host Starlette/FastAPI application.  Required to mount the
-        control router and to register a shutdown hook that finalises any
-        running memray session.
+        The host Starlette/FastAPI application, required to mount the dashboard.
+    dashboard_token:
+        Explicitly enable the HTTP dashboard with this bearer token, which
+        must contain at least 32 token characters. Use a randomly generated
+        token from configuration; the default None leaves all routes unmounted.
     memory_dashboard_path:
         URL prefix where the memory profiler endpoints are mounted
         (default ``"/__memory_profiler__"``).
@@ -85,6 +129,7 @@ class MemoryProfilerMiddleware:
         app: ASGIApp,
         *,
         server_app=None,
+        dashboard_token: str | None = None,
         memory_dashboard_path: str = DEFAULT_PATH,
         snapshot_dir: str = DEFAULT_SNAPSHOT_DIR,
         tracemalloc_frames: int = TracemallocProfiler.DEFAULT_FRAMES,
@@ -102,24 +147,20 @@ class MemoryProfilerMiddleware:
         )
         self._memray = MemrayProfiler(output_dir=snapshot_dir)
 
-        if server_app is None:
-            warnings.warn(
-                "MemoryProfilerMiddleware requires server_app to mount the "
-                "control router.  The HTTP endpoints will not be available; "
-                "pass server_app=app to enable them.",
-                UserWarning,
-                stacklevel=2,
-            )
-        else:
+        if dashboard_token is not None:
+            if server_app is None:
+                raise ValueError("server_app is required to enable the memory dashboard")
+            if not _TOKEN_PATTERN.fullmatch(dashboard_token):
+                raise ValueError(
+                    "dashboard_token must be a bearer token of at least 32 characters"
+                )
             router = create_memory_router(
                 tracemalloc_profiler=self._tracemalloc,
                 memray_profiler=self._memray,
             )
-            server_app.mount(self._dashboard_path, app=router)
-            # Best-effort cleanup of an active memray session on shutdown
-            # so that the .bin file is finalised even if the operator
-            # forgets to call /memray/stop.
-            server_app.router.on_event("shutdown")(self._on_shutdown)
+            server_app.mount(
+                self._dashboard_path, app=_AuthorizedDashboard(router, dashboard_token)
+            )
 
         if autostart_tracemalloc:
             self._tracemalloc.start(frames=tracemalloc_frames)
@@ -129,10 +170,28 @@ class MemoryProfilerMiddleware:
     # ------------------------------------------------------------------
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # We want this middleware to be transparent for everything that's
-        # not the memory dashboard itself.  The dashboard router is mounted
-        # directly on the host app, so we simply forward all requests.
-        await self.app(scope, receive, send)
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+
+        finalised = False
+
+        async def send_after_cleanup(message: Message) -> None:
+            nonlocal finalised
+            if message["type"] in (
+                "lifespan.shutdown.complete",
+                "lifespan.shutdown.failed",
+                "lifespan.startup.failed",
+            ):
+                await self.aclose()
+                finalised = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_after_cleanup)
+        finally:
+            if not finalised:
+                await self.aclose()
 
     # ------------------------------------------------------------------
     # Accessors (used by tests and advanced integrations)
@@ -154,21 +213,25 @@ class MemoryProfilerMiddleware:
     # Lifecycle hooks
     # ------------------------------------------------------------------
 
-    async def _on_shutdown(self) -> None:
-        # Finalise any running memray session so the capture file is valid.
+    async def aclose(self) -> None:
+        """Finalise owned sessions, safe to call repeatedly.
+
+        Called automatically by the ASGI middleware at application shutdown,
+        including with a custom FastAPI lifespan. Advanced integrations can
+        also await this method from their own teardown.
+        """
         try:
             if self._memray.is_running():
                 self._memray.stop()
-        except Exception:  # noqa: BLE001 - shutdown must never raise
-            pass
-        # tracemalloc cleanup is cheap and idempotent.
+        except Exception:  # noqa: BLE001 - do not block application shutdown
+            _LOGGER.exception("Could not finalise memory profiler's Memray session")
         try:
-            if self._tracemalloc.is_running():
-                self._tracemalloc.stop()
-        except Exception:  # noqa: BLE001
-            pass
+            self._tracemalloc.close()
+        except Exception:  # noqa: BLE001 - do not block application shutdown
+            _LOGGER.exception("Could not stop memory profiler's tracemalloc session")
 
-    # Compatibility shim so users can register the hook manually if they
-    # constructed the middleware without ``server_app``.
-    def get_shutdown_handler(self) -> Callable[[], Any] | None:
-        return self._on_shutdown
+    # Keep the original hook name and accessor for programmatic integrations.
+    _on_shutdown = aclose
+
+    def get_shutdown_handler(self) -> Callable[[], Awaitable[None]]:
+        return self.aclose

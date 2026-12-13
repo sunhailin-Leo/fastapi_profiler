@@ -57,11 +57,16 @@ def stopped_tracemalloc():
         tracemalloc.stop()
 
 
+DASHBOARD_TOKEN = "dummy-token-for-memory-profiler-tests"
+AUTH_HEADERS = {"Authorization": f"Bearer {DASHBOARD_TOKEN}"}
+
+
 def make_app(snapshot_dir: str, **kwargs) -> FastAPI:
     app = FastAPI()
     app.add_middleware(
         MemoryProfilerMiddleware,
         server_app=app,
+        dashboard_token=DASHBOARD_TOKEN,
         snapshot_dir=snapshot_dir,
         **kwargs,
     )
@@ -257,7 +262,7 @@ class TestDashboardErrorBranches:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         client.post("/__memory_profiler__/tracemalloc/start")
         try:
             client.post("/__memory_profiler__/tracemalloc/snapshot")
@@ -275,7 +280,7 @@ class TestDashboardErrorBranches:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         client.post("/__memory_profiler__/tracemalloc/start")
         try:
             client.post("/__memory_profiler__/tracemalloc/snapshot")
@@ -293,7 +298,7 @@ class TestDashboardErrorBranches:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         client.post("/__memory_profiler__/tracemalloc/start")
         try:
             response = client.post(
@@ -308,7 +313,7 @@ class TestDashboardErrorBranches:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         client.post("/__memory_profiler__/tracemalloc/start")
         try:
             response = client.post(
@@ -323,7 +328,7 @@ class TestDashboardErrorBranches:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         client.post("/__memory_profiler__/tracemalloc/start")
         try:
             response = client.post(
@@ -338,7 +343,7 @@ class TestDashboardErrorBranches:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/start",
             json={"frames": "many"},
@@ -347,7 +352,7 @@ class TestDashboardErrorBranches:
 
     def test_json_body_must_be_object(self, snapshot_dir, stopped_tracemalloc):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/start",
             content=b"[1, 2, 3]",
@@ -356,14 +361,14 @@ class TestDashboardErrorBranches:
         assert response.status_code == 400
         assert "object" in response.json()["error"]
 
-    def test_memray_invalid_output_path_type_returns_400(
+    def test_memray_http_does_not_accept_output_path(
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/memray/start",
-            json={"output_path": 12345},
+            json={"output_path": "capture.bin"},
         )
         assert response.status_code == 400
         assert "output_path" in response.json()["error"]
@@ -372,7 +377,7 @@ class TestDashboardErrorBranches:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/memray/start",
             content=b"not-json",
@@ -388,7 +393,7 @@ class TestDashboardErrorBranches:
 class TestMemrayDoubleStartViaHTTP:
     def test_starting_twice_returns_409(self, snapshot_dir, stopped_tracemalloc):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         first = client.post("/__memory_profiler__/memray/start")
         try:
             assert first.status_code == 200
@@ -481,7 +486,7 @@ class TestMiddlewareShutdownHook:
         with patch.object(
             mw._tracemalloc, "is_running", return_value=True
         ), patch.object(
-            mw._tracemalloc, "stop", side_effect=RuntimeError("boom")
+            mw._tracemalloc, "close", side_effect=RuntimeError("boom")
         ):
             # Must not propagate.
             _run(mw._on_shutdown())
@@ -518,30 +523,17 @@ class TestMiddlewareShutdownHook:
 
 
 class TestAutostartWithoutServerApp:
-    def test_warns_and_still_autostarts(
-        self, snapshot_dir, stopped_tracemalloc
-    ):
-        """server_app=None still allows autostart_tracemalloc to run."""
-        import warnings as _warnings
-
-        from starlette.applications import Starlette
-
-        plain_app = Starlette()
-        with _warnings.catch_warnings(record=True) as caught:
-            _warnings.simplefilter("always")
-            mw = MemoryProfilerMiddleware(
-                plain_app,
-                snapshot_dir=snapshot_dir,
-                autostart_tracemalloc=True,
-            )
+    def test_still_autostarts(self, snapshot_dir, stopped_tracemalloc):
+        app = FastAPI()
+        mw = MemoryProfilerMiddleware(
+            app,
+            snapshot_dir=snapshot_dir,
+            autostart_tracemalloc=True,
+        )
         try:
-            assert any(
-                "MemoryProfilerMiddleware requires server_app" in str(w.message)
-                for w in caught
-            )
             assert mw.tracemalloc_profiler.is_running() is True
         finally:
-            mw.tracemalloc_profiler.stop()
+            _run(mw.aclose())
 
 
 # ---------------------------------------------------------------------------
@@ -554,7 +546,7 @@ class TestTracemallocStatusFields:
         self, snapshot_dir, stopped_tracemalloc
     ):
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         client.post("/__memory_profiler__/tracemalloc/start", json={"frames": 4})
         try:
             data = client.get("/__memory_profiler__/tracemalloc/status").json()
@@ -623,7 +615,7 @@ class TestDashboardExceptionMapping:
     ):
         real_mr = MemrayProfiler(output_dir=snapshot_dir)
         app = _make_app_with_profilers(snapshot_dir, _FakeTracemalloc(), real_mr)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/start", json={"frames": 5}
         )
@@ -635,7 +627,7 @@ class TestDashboardExceptionMapping:
     ):
         real_mr = MemrayProfiler(output_dir=snapshot_dir)
         app = _make_app_with_profilers(snapshot_dir, _FakeTracemalloc(), real_mr)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/snapshot", json={"top": 5}
         )
@@ -647,7 +639,7 @@ class TestDashboardExceptionMapping:
     ):
         real_mr = MemrayProfiler(output_dir=snapshot_dir)
         app = _make_app_with_profilers(snapshot_dir, _FakeTracemalloc(), real_mr)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/compare", json={"top": 5}
         )
@@ -659,7 +651,7 @@ class TestDashboardExceptionMapping:
     ):
         """Two known snapshots + one bogus id triggers KeyError → 404."""
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         client.post("/__memory_profiler__/tracemalloc/start")
         try:
             snap1 = client.post(
@@ -860,7 +852,7 @@ class TestDashboardMemrayBranches:
     def test_memray_unavailable_returns_503(self, snapshot_dir, stopped_tracemalloc):
         real_tm = TracemallocProfiler(snapshot_dir=snapshot_dir)
         app = _make_app_with_profilers(snapshot_dir, real_tm, _FakeMemrayUnavailable())
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post("/__memory_profiler__/memray/start")
         assert response.status_code == 503
         body = response.json()
@@ -874,7 +866,7 @@ class TestDashboardMemrayBranches:
         app = _make_app_with_profilers(
             snapshot_dir, real_tm, _FakeMemrayAlreadyRunning()
         )
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post("/__memory_profiler__/memray/start")
         assert response.status_code == 409
         assert "already running" in response.json()["error"]
@@ -892,7 +884,7 @@ class TestDashboardJsonBodyHelper:
     ):
         """Empty POST body → `_read_json_body` returns None → start succeeds."""
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         # No body, no Content-Type — exercises the ``if not raw: return None`` branch.
         response = client.post("/__memory_profiler__/tracemalloc/start")
         try:
@@ -906,7 +898,7 @@ class TestDashboardJsonBodyHelper:
     ):
         """JSON array (not object) → ValueError → 400."""
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/snapshot",
             content=b'"a-string"',
@@ -920,7 +912,7 @@ class TestDashboardJsonBodyHelper:
     ):
         """Invalid JSON on /tracemalloc/compare → 400."""
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/compare",
             content=b"<not-json>",
@@ -934,7 +926,7 @@ class TestDashboardJsonBodyHelper:
     ):
         """Invalid JSON on /tracemalloc/snapshot → 400."""
         app = make_app(snapshot_dir)
-        client = TestClient(app)
+        client = TestClient(app, headers=AUTH_HEADERS)
         response = client.post(
             "/__memory_profiler__/tracemalloc/snapshot",
             content=b"<not-json>",

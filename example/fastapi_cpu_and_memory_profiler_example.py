@@ -15,13 +15,14 @@ ignore each other thanks to ``filter_paths``:
 
 Usage::
 
+    # Set FASTAPI_PROFILER_TOKEN to a random bearer token (32+ characters).
     uv run python example/fastapi_cpu_and_memory_profiler_example.py
 
     # CPU dashboard (HTML UI)
     open http://localhost:8080/__profiler__
 
     # Memory control plane (JSON API)
-    curl http://localhost:8080/__memory_profiler__/status
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" http://localhost:8080/__memory_profiler__/status
 """
 
 import os
@@ -47,6 +48,7 @@ app = FastAPI()
 app.add_middleware(
     MemoryProfilerMiddleware,
     server_app=app,
+    dashboard_token=os.environ["FASTAPI_PROFILER_TOKEN"],
     memory_dashboard_path=MEMORY_DASHBOARD,
     snapshot_dir="./mem-snapshots",
     autostart_tracemalloc=False,
@@ -106,4 +108,4 @@ async def alloc_clear():
 #       --host=0.0.0.0 --port=8080
 if __name__ == "__main__":
     app_name = os.path.basename(__file__).replace(".py", "")
-    uvicorn.run(app=f"{app_name}:app", host="0.0.0.0", port=8080, workers=1)
+    uvicorn.run(app=f"{app_name}:app", host="127.0.0.1", port=8080, workers=1)

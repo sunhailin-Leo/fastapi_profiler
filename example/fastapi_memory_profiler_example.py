@@ -11,27 +11,28 @@ meaningful:
 
 Run the server::
 
+    # Set FASTAPI_PROFILER_TOKEN to a random bearer token (32+ characters).
     uv run python example/fastapi_memory_profiler_example.py
 
 Then exercise the control plane::
 
     # ── tracemalloc ────────────────────────────────────────────────
-    curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/start
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/start
     curl -XGET  localhost:8080/alloc/leak                # generate growth
     curl -XGET  localhost:8080/alloc/leak
-    curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot
     curl -XGET  localhost:8080/alloc/leak
-    curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot
-    curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/compare
-    curl -XPOST localhost:8080/__memory_profiler__/tracemalloc/stop
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/snapshot
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/compare
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/tracemalloc/stop
 
     # ── memray (requires `pip install fastapi_profiler[memray]`,
     #            Linux/macOS only) ─────────────────────────────────
-    curl -XPOST localhost:8080/__memory_profiler__/memray/start \\
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/memray/start \\
          -H 'Content-Type: application/json' \\
          -d '{"native": false}'
     curl -XGET  localhost:8080/alloc/leak
-    curl -XPOST localhost:8080/__memory_profiler__/memray/stop
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST localhost:8080/__memory_profiler__/memray/stop
     # → render the resulting .bin file with `memray flamegraph <path>`
 """
 
@@ -47,6 +48,7 @@ app = FastAPI()
 app.add_middleware(
     MemoryProfilerMiddleware,
     server_app=app,
+    dashboard_token=os.environ["FASTAPI_PROFILER_TOKEN"],
     snapshot_dir="./mem-snapshots",
     autostart_tracemalloc=False,
 )
@@ -116,4 +118,4 @@ async def alloc_stats():
 #   uvicorn fastapi_memory_profiler_example:app --host=0.0.0.0 --port=8080
 if __name__ == "__main__":
     app_name = os.path.basename(__file__).replace(".py", "")
-    uvicorn.run(app=f"{app_name}:app", host="0.0.0.0", port=8080, workers=1)
+    uvicorn.run(app=f"{app_name}:app", host="127.0.0.1", port=8080, workers=1)

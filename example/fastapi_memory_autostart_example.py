@@ -11,21 +11,22 @@ turn it off.
 
 Usage::
 
+    # Set FASTAPI_PROFILER_TOKEN to a random bearer token (32+ characters).
     uv run python example/fastapi_memory_autostart_example.py
 
     # Right after startup — already tracing!
-    curl http://localhost:8080/__memory_profiler__/tracemalloc/status
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" http://localhost:8080/__memory_profiler__/tracemalloc/status
 
     # Capture a baseline snapshot
-    curl -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/snapshot
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/snapshot
 
     # Drive the workload
     curl http://localhost:8080/alloc/leak
     curl http://localhost:8080/alloc/leak
 
     # Diff against the baseline
-    curl -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/snapshot
-    curl -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/compare
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/snapshot
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST http://localhost:8080/__memory_profiler__/tracemalloc/compare
 """
 
 import os
@@ -44,6 +45,7 @@ app = FastAPI()
 app.add_middleware(
     MemoryProfilerMiddleware,
     server_app=app,
+    dashboard_token=os.environ["FASTAPI_PROFILER_TOKEN"],
     snapshot_dir="./mem-snapshots",
     autostart_tracemalloc=True,   # ← tracemalloc.start() runs immediately
     tracemalloc_frames=30,        # deeper tracebacks for startup analysis
@@ -80,4 +82,4 @@ async def startup_cache():
 #   uvicorn fastapi_memory_autostart_example:app --host=0.0.0.0 --port=8080
 if __name__ == "__main__":
     app_name = os.path.basename(__file__).replace(".py", "")
-    uvicorn.run(app=f"{app_name}:app", host="0.0.0.0", port=8080, workers=1)
+    uvicorn.run(app=f"{app_name}:app", host="127.0.0.1", port=8080, workers=1)

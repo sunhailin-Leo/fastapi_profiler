@@ -18,11 +18,10 @@ POST /tracemalloc/compare           {"top": int?, "snapshot_a": str?, "snapshot_
 GET  /tracemalloc/snapshots         List captured snapshots.
 
 GET  /memray/status                 memray availability + current session.
-POST /memray/start                  {"output_path": str?, "native": bool?, "follow_fork": bool?, "trace_python_allocators": bool?}
+POST /memray/start                  {"native": bool?, "follow_fork": bool?, "trace_python_allocators": bool?}
 POST /memray/stop
 
-No authentication is enforced; protect the mount path via reverse proxy
-ACLs or by setting ``filter_paths`` on any other middleware.
+The middleware mounts this router only behind the authenticated dashboard.
 """
 
 from __future__ import annotations
@@ -237,9 +236,8 @@ def create_memory_router(
         except ValueError as exc:
             return _bad_request(str(exc))
 
-        output_path = body.get("output_path")
-        if output_path is not None and not isinstance(output_path, str):
-            return _bad_request("output_path must be a string")
+        if "output_path" in body:
+            return _bad_request("output_path is not accepted over HTTP")
 
         bool_fields = ("native", "follow_fork", "trace_python_allocators")
         kwargs: Dict[str, Any] = {}
@@ -251,7 +249,7 @@ def create_memory_router(
                 kwargs[field_name] = value
 
         try:
-            result = memray_profiler.start(output_path=output_path, **kwargs)
+            result = memray_profiler.start(**kwargs)
             return JSONResponse(result)
         except MemrayUnavailableError as exc:
             return _service_unavailable(

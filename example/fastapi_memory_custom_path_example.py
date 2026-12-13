@@ -1,10 +1,8 @@
 """Customise the memory dashboard path and discuss access protection.
 
-The default mount path is ``/__memory_profiler__``.  In real deployments
-you typically want either a hard-to-guess path or to gate access at the
-reverse-proxy layer — the middleware itself ships **without** built-in
-authentication on purpose, to keep its footprint tiny and to avoid
-imposing an opinion on auth backends.
+The default mount path is ``/__memory_profiler__``. The path is not a
+security boundary. Supply a bearer token through ``FASTAPI_PROFILER_TOKEN``
+and keep the dashboard private.
 
 This example shows three things:
 
@@ -27,19 +25,18 @@ Recommended deployment patterns
           proxy_pass http://app;
       }
 
-- **Add an auth dependency in front of the mount** by wrapping
-  ``MemoryProfilerMiddleware`` behind your own router/middleware that
-  enforces a shared secret header.
+- **Use TLS** for remote access and do not add the dashboard prefix to public ingress rules.
 
 Usage::
 
+    # Set FASTAPI_PROFILER_TOKEN to a random bearer token (32+ characters).
     uv run python example/fastapi_memory_custom_path_example.py
 
-    curl http://localhost:8080/_internal/mem-debug/status
-    curl -XPOST http://localhost:8080/_internal/mem-debug/tracemalloc/start
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" http://localhost:8080/_internal/mem-debug/status
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST http://localhost:8080/_internal/mem-debug/tracemalloc/start
     curl http://localhost:8080/alloc/leak
-    curl -XPOST http://localhost:8080/_internal/mem-debug/tracemalloc/snapshot
-    curl -XPOST http://localhost:8080/_internal/mem-debug/tracemalloc/stop
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST http://localhost:8080/_internal/mem-debug/tracemalloc/snapshot
+    curl -H "Authorization: Bearer $FASTAPI_PROFILER_TOKEN" -XPOST http://localhost:8080/_internal/mem-debug/tracemalloc/stop
 """
 
 import os
@@ -61,6 +58,7 @@ app = FastAPI()
 app.add_middleware(
     MemoryProfilerMiddleware,
     server_app=app,
+    dashboard_token=os.environ["FASTAPI_PROFILER_TOKEN"],
     memory_dashboard_path=CUSTOM_MEM_PATH,
     snapshot_dir=CUSTOM_SNAPSHOT_DIR,
     autostart_tracemalloc=False,
