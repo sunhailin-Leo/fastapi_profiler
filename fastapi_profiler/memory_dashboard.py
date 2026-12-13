@@ -26,8 +26,11 @@ The middleware mounts this router only behind the authenticated dashboard.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import os
+import threading
+from typing import Any, Callable, Dict, Optional
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route, Router
@@ -114,11 +117,27 @@ async def _read_json_body(request: Request) -> Dict[str, Any] | None:
     return data
 
 
+class _CaptureBusyError(RuntimeError):
+    """A tracemalloc dashboard operation is already in progress."""
+
+
 def create_memory_router(
     tracemalloc_profiler: TracemallocProfiler,
     memray_profiler: MemrayProfiler,
 ) -> Router:
     """Return a Starlette ``Router`` exposing memory profiler controls."""
+    capture_lock = threading.Lock()
+
+    async def run_capture(
+        operation: Callable[..., Dict[str, Any]], **kwargs: Any
+    ) -> Dict[str, Any]:
+        # Reject overlapping work before it can queue up in the shared pool.
+        if not capture_lock.acquire(blocking=False):
+            raise _CaptureBusyError("A tracemalloc operation is already in progress")
+        try:
+            return await run_in_threadpool(operation, **kwargs)
+        finally:
+            capture_lock.release()
 
     # ------------------------------------------------------------------
     # Index + combined status
@@ -129,6 +148,7 @@ def create_memory_router(
 
     async def get_combined_status(_: Request) -> JSONResponse:
         return JSONResponse({
+            "pid": os.getpid(),
             "tracemalloc": tracemalloc_profiler.status(),
             "memray": memray_profiler.status(),
         })
@@ -156,12 +176,17 @@ def create_memory_router(
                 return _bad_request("frames must be a positive integer")
 
         try:
-            return JSONResponse(tracemalloc_profiler.start(frames=frames))
+            return JSONResponse(await run_capture(tracemalloc_profiler.start, frames=frames))
+        except _CaptureBusyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
         except ValueError as exc:
             return _bad_request(str(exc))
 
     async def tm_stop(_: Request) -> JSONResponse:
-        return JSONResponse(tracemalloc_profiler.stop())
+        try:
+            return JSONResponse(await run_capture(tracemalloc_profiler.stop))
+        except _CaptureBusyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
 
     async def tm_snapshot(request: Request) -> JSONResponse:
         try:
@@ -179,7 +204,7 @@ def create_memory_router(
                 return _bad_request("top must be a positive integer")
 
         try:
-            return JSONResponse(tracemalloc_profiler.snapshot(top=top))
+            return JSONResponse(await run_capture(tracemalloc_profiler.snapshot, top=top))
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         except ValueError as exc:
@@ -208,7 +233,8 @@ def create_memory_router(
             return _bad_request("snapshot_b must be a string")
 
         try:
-            return JSONResponse(tracemalloc_profiler.compare(
+            return JSONResponse(await run_capture(
+                tracemalloc_profiler.compare,
                 top=top,
                 snapshot_a=snapshot_a,
                 snapshot_b=snapshot_b,

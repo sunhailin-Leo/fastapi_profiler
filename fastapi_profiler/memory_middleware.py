@@ -114,6 +114,9 @@ class MemoryProfilerMiddleware:
         ``frames`` value.
     tracemalloc_top:
         Default top-N size for ``snapshot`` / ``compare`` responses.
+    max_retained_snapshots:
+        Maximum in-memory tracemalloc snapshots available for comparison.
+        Older snapshot files are left on disk.
     autostart_tracemalloc:
         When True, ``tracemalloc.start`` is invoked during middleware
         construction.  Useful when you want to capture allocations from
@@ -135,6 +138,7 @@ class MemoryProfilerMiddleware:
         tracemalloc_frames: int = TracemallocProfiler.DEFAULT_FRAMES,
         tracemalloc_top: int = TracemallocProfiler.DEFAULT_TOP,
         autostart_tracemalloc: bool = False,
+        max_retained_snapshots: int = TracemallocProfiler.DEFAULT_MAX_RETAINED_SNAPSHOTS,
     ) -> None:
         self.app = app
         self._dashboard_path = memory_dashboard_path.rstrip("/") or self.DEFAULT_PATH
@@ -144,6 +148,7 @@ class MemoryProfilerMiddleware:
             snapshot_dir=snapshot_dir,
             default_frames=tracemalloc_frames,
             default_top=tracemalloc_top,
+            max_retained_snapshots=max_retained_snapshots,
         )
         self._memray = MemrayProfiler(output_dir=snapshot_dir)
 

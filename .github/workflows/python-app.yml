@@ -44,3 +44,25 @@ jobs:
       uses: codecov/codecov-action@v4
       with:
         fail_ci_if_error: false
+
+  latest-stack:
+    name: Wheel smoke test / latest FastAPI
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: astral-sh/setup-uv@v5
+    - name: Test built wheel outside the checkout
+      shell: bash
+      run: |
+        set -euo pipefail
+        work="$(mktemp -d)"
+        trap 'rm -rf "$work"' EXIT
+        uv python install 3.12
+        uv build --python 3.12 --wheel --out-dir "$work/dist"
+        uv venv --python 3.12 "$work/venv"
+        wheel="$(find "$work/dist" -name '*.whl' -print -quit)"
+        uv pip install --python "$work/venv/bin/python" "${wheel}[memray]" httpx pytest
+        cp test/test_memory_deployment.py test/test_memory_lifespan.py "$work/"
+        cd "$work"
+        venv/bin/python -c 'import fastapi, starlette, fastapi_profiler; from pathlib import Path; print("FastAPI", fastapi.__version__, "Starlette", starlette.__version__, "profiler", Path(fastapi_profiler.__file__)); assert fastapi_profiler.MEMRAY_AVAILABLE'
+        venv/bin/python -m pytest -q test_memory_deployment.py test_memory_lifespan.py

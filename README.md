@@ -97,12 +97,21 @@ All parameters are passed as keyword arguments to `add_middleware()`.
 
 The memory profiler is a **separate middleware** that runs alongside the CPU profiler.  It exposes an HTTP control plane to drive `tracemalloc` (always available) and `memray` (optional native allocator tracker).
 
+Capture sessions are **per process**. The dashboard's combined `/status` returns
+the worker PID. On a multi-worker server, separate HTTP calls can hit different
+workers; use a single-worker diagnostic replica or a route pinned to one worker.
+Tracemalloc capture and comparison run in the thread pool with at most one
+operation per dashboard; overlapping requests receive `409`. A single snapshot
+can still be expensive on a large heap, and the memory limit is a count, not
+a byte limit.
+
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `server_app` | `FastAPI \| None` | `None` | The host application, required when mounting the HTTP dashboard. |
 | `dashboard_token` | `str \| None` | `None` | Opt in to the HTTP dashboard with a bearer token of at least 32 characters. Without it, the routes are not mounted. |
 | `memory_dashboard_path` | `str` | `"/__memory_profiler__"` | URL prefix where the memory profiler endpoints are mounted. |
 | `snapshot_dir` | `str` | `"./mem-snapshots"` | Directory used for both tracemalloc `.snap` files and memray `.bin` files. Created on demand. |
+| `max_retained_snapshots` | `int` | `4` | Recent tracemalloc snapshots kept in memory and available to list/compare (minimum 2). Older files stay on disk; manage their retention separately. |
 | `tracemalloc_frames` | `int` | `25` | Default frame depth passed to `tracemalloc.start` when no explicit `frames` is supplied via HTTP. |
 | `tracemalloc_top` | `int` | `20` | Default top-N size for `snapshot` / `compare` JSON responses. |
 | `autostart_tracemalloc` | `bool` | `False` | Start `tracemalloc` during middleware construction so allocations from app startup are also captured. |

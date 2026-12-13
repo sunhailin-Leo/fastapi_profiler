@@ -28,7 +28,8 @@ import threading
 import time
 import tracemalloc
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from collections import deque
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 
 class TracemallocProfiler:
@@ -45,10 +46,14 @@ class TracemallocProfiler:
     default_top:
         Default number of top allocation entries to return from
         ``snapshot()`` / ``compare()``.
+    max_retained_snapshots:
+        Number of in-memory snapshots available for comparison. Older
+        snapshots are evicted from memory, but files are not deleted.
     """
 
     DEFAULT_FRAMES = 25
     DEFAULT_TOP = 20
+    DEFAULT_MAX_RETAINED_SNAPSHOTS = 4
     SNAPSHOT_EXT = ".snap"
 
     def __init__(
@@ -56,16 +61,23 @@ class TracemallocProfiler:
         snapshot_dir: str = "./mem-snapshots",
         default_frames: int = DEFAULT_FRAMES,
         default_top: int = DEFAULT_TOP,
+        max_retained_snapshots: int = DEFAULT_MAX_RETAINED_SNAPSHOTS,
     ) -> None:
+        if (
+            isinstance(max_retained_snapshots, bool)
+            or not isinstance(max_retained_snapshots, int)
+            or max_retained_snapshots < 2
+        ):
+            raise ValueError("max_retained_snapshots must be an integer >= 2")
         self._snapshot_dir = snapshot_dir
         self._default_frames = default_frames
         self._default_top = default_top
 
         self._lock = threading.Lock()
-        # Ordered list of (snapshot_id, file_path, snapshot) tuples.
-        # Keeping the in-memory Snapshot avoids a re-load round-trip for
-        # the common "compare last two" use case.
-        self._snapshots: List[Tuple[str, str, tracemalloc.Snapshot]] = []
+        # Bound the live snapshots; operators retain control of the files.
+        self._snapshots: Deque[Tuple[str, str, tracemalloc.Snapshot]] = deque(
+            maxlen=max_retained_snapshots
+        )
         self._frames: int = default_frames
         self._owns_trace = False
 
@@ -191,7 +203,7 @@ class TracemallocProfiler:
         }
 
     def list_snapshots(self) -> List[Dict[str, Any]]:
-        """Return metadata for all snapshots captured in the current session."""
+        """Return metadata for the snapshots still retained for comparison."""
         with self._lock:
             return [
                 {"snapshot_id": sid, "file_path": fpath}
