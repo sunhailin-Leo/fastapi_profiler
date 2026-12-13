@@ -440,6 +440,60 @@ This project uses the following tools to ensure code quality:
 
 GitHub Actions runs the full matrix across Python **3.8 – 3.14** on Ubuntu, macOS, and Windows.
 
+## Compare two performance runs locally
+
+Use a local or isolated instance with **one worker**. Keep the CPU dashboard
+off public interfaces. For each revision:
+
+1. Start the app with the same interpreter and profiler settings.
+2. Warm up with the same workload. Stop sending traffic and wait for all
+   in-flight requests to finish, then call `POST /__profiler__/reset`.
+3. Run the same request mix, input data, concurrency, and planned request
+   count. When the load finishes and the worker is idle again, save the
+   `GET /__profiler__/stats` response as `baseline-stats.json` or
+   `candidate-stats.json`.
+
+```bash
+fastapi-profiler compare baseline-stats.json candidate-stats.json > comparison.md
+fastapi-profiler compare baseline-stats.json candidate-stats.json --route 'POST /predict'
+```
+
+`--route` matches the exact exported method and path, including case. If a
+route is present in only one export, the report says which; if neither export
+contains it, the command exits with an input error. This filter applies to
+request timing only, not to the optional profile or memory files.
+
+Mean latency and error rate include all recorded requests since startup or
+reset. p95/p99 use only the last 1,000 observations per route per worker.
+For longer runs, keep the final workload phase comparable: a change in the
+last 1,000 requests can move p99 without moving the overall mean. A comparison
+with 100 or fewer requests on either side is flagged because p99 for that side
+is just the maximum. Larger counts don't guarantee a stable percentile.
+
+For more detail, use `profiler_output_type="json"` to collect comparable
+Pyinstrument sessions. Use the same route and workload phase, and save or copy
+each export before running the next workload. You can also supply the JSON
+returned by the tracemalloc snapshot endpoint in versions with the memory
+dashboard (not the binary snapshot file):
+
+```bash
+fastapi-profiler compare baseline-stats.json candidate-stats.json \
+  --base-profile baseline-profile.json --candidate-profile candidate-profile.json \
+  --base-memory baseline-memory.json --candidate-memory candidate-memory.json \
+  > comparison.md
+```
+
+Use `--base-source-root` and `--candidate-source-root` if the two checkouts use
+different absolute paths. The report shows the largest p95 increases first and
+lists routes missing from either capture separately. The hottest frame changes
+are estimates from the exported visible stack, not measured CPU consumption or
+a claim about the cause of a regression. Tracemalloc measures Python allocations
+rather than process RSS. Capture multiple comparable runs before drawing
+conclusions. A slowdown does **not** change the exit code; invalid inputs do.
+The command performs no network calls and does not read binary profile artifacts.
+Review route and source path labels before sharing a report.
+
+
 ## 💡 Author
 
 * [@sunhailin-Leo](https://github.com/sunhailin-Leo)

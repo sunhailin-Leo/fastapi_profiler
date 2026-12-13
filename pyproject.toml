@@ -30,6 +30,8 @@ dependencies = [
     "pyinstrument>=4.4.0",
 ]
 
+[project.scripts]
+fastapi-profiler = "fastapi_profiler.compare:main"
 [project.optional-dependencies]
 memray = ["memray>=1.10.0; sys_platform != 'win32'"]
 

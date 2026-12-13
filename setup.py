@@ -75,6 +75,7 @@ setup(
     install_requires=__requires__,
     zip_safe=False,
     include_package_data=True,
+    entry_points={"console_scripts": ["fastapi-profiler=fastapi_profiler.compare:main"]},
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Environment :: Console",
