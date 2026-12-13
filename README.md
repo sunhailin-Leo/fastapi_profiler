@@ -305,7 +305,7 @@ app.add_middleware(
 
 Set a randomly generated secret before starting your app. For local development, generate one with `python -c 'import secrets; print(secrets.token_urlsafe(32))'` and supply it as `FASTAPI_PROFILER_TOKEN` to the app and client. In deployments, inject the token through your secret manager.
 
-The dashboard is disabled by default. Supply the token to opt in to the HTTP control plane:
+The memory dashboard is disabled by default. Supply the token to enable its HTTP control plane:
 
 ```python
 import os
@@ -314,12 +314,12 @@ from fastapi import FastAPI
 from fastapi_profiler import MemoryProfilerMiddleware, PyInstrumentProfilerMiddleware
 
 app = FastAPI()
-# CPU profiler (existing)
+# CPU profiling stays active; its dashboard is disabled in this example.
 app.add_middleware(
     PyInstrumentProfilerMiddleware,
     server_app=app,
-    enable_dashboard=True,
-    filter_paths=["/__profiler__", "/__memory_profiler__"],
+    enable_dashboard=False,
+    filter_paths=["/__memory_profiler__"],
 )
 # Memory profiler (new, independent)
 app.add_middleware(
@@ -380,7 +380,7 @@ memray stats      ./mem-snapshots/memray-<id>.bin
 | `POST` | `/__memory_profiler__/memray/start` | Body: `{"native": bool?, "follow_fork": bool?, "trace_python_allocators": bool?}` |
 | `POST` | `/__memory_profiler__/memray/stop` | Finalise the `.bin` capture file |
 
-> **Security note:** every dashboard request requires the bearer token. Keep the dashboard on a private network, use TLS for remote access, and restrict access to the generated captures. `filter_paths` only excludes requests from CPU profiling; it is not access control. HTTP clients cannot choose filesystem paths; the server generates file names under `snapshot_dir`.
+> **Security note:** only the memory dashboard checks `FASTAPI_PROFILER_TOKEN`. Keep it on a private network, use TLS for remote access, and restrict access to capture files. The CPU dashboard has no built-in authentication; if you enable it, bind it to localhost or put it behind an authenticated private proxy. Never expose it directly to the public internet. `filter_paths` excludes requests from CPU profiling; it is not access control. The memory dashboard generates capture filenames under `snapshot_dir`; HTTP clients cannot supply filesystem paths.
 
 > **memray availability:** the `memray` extra is a soft dependency. When it is missing or you are on Windows, `/memray/start` returns `503` with a clear `availability` payload; `/memray/status` always works. Install with `pip install 'fastapi_profiler[memray]'`.
 
@@ -424,8 +424,17 @@ Use `make` (Linux/macOS) or `make.bat` (Windows) for common development tasks:
 | `make test` | Run pytest with coverage |
 | `make check` | Run lint + typecheck + test |
 | `make build` | Build distribution packages |
-| `make publish` | Build and publish to PyPI |
 | `make clean` | Remove build artifacts |
+
+### Releasing
+
+For a normal release, run CI on the exact commit, confirm the package version
+and its changelog entry, then push the matching `vX.Y.Z` tag. The
+[release workflow](.github/workflows/release.yml) builds the wheel and source
+archive, publishes them to PyPI, then creates the GitHub Release.
+`make build` only builds locally. Do not combine the tag workflow with
+`make publish`, `make.bat publish`, or `python setup.py publish`; those
+legacy commands upload to PyPI directly.
 
 ### Code Style
 
